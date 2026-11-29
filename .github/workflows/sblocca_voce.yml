@@ -1,0 +1,29 @@
+name: Sblocca voce
+
+# Power, 29/11 01:55: consegna ferma solo per «voce non confermata» → avviso.
+on:
+  workflow_dispatch:
+    inputs:
+      sblocca:
+        description: "ID:LINGUA (es. A0027:IT)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sblocca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Sblocca
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SBLOCCA: ${{ inputs.sblocca }}
+        run: python sblocca_voce.py
