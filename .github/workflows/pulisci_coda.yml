@@ -1,0 +1,29 @@
+name: Pulisci coda
+
+# Power, 29/11: toglie i messaggi ripetuti in coda di una chat, tiene l ultimo.
+on:
+  workflow_dispatch:
+    inputs:
+      chat:
+        description: "id della chat (es. volwick-t2)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pulisci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Pulisci
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          CHAT: ${{ inputs.chat }}
+        run: python pulisci_coda.py
