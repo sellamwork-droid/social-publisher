@@ -38,7 +38,8 @@ class Supa:
             return
         r = self.s.post(f"{self.url}/rest/v1/{table}", json=rows, timeout=60,
                         headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"{table} {r.status_code}: {r.text[:300]}")
 
     def download(self, path: str, dest: Path) -> Path:
         with self.s.get(f"{self.url}/storage/v1/object/consegne/{path}", stream=True, timeout=600) as r:
@@ -263,8 +264,15 @@ class Portale:
             groups: dict[tuple, list] = {}
             for r in rows:
                 groups.setdefault(tuple(sorted(r)), []).append(r)
-            for g in groups.values():
-                self.db.upsert("pub_post", g)
+            for cols, g in groups.items():
+                if "brand" in cols:
+                    self.db.upsert("pub_post", g)
+                else:  # solo numeri (dal centro di controllo): si aggiornano le uscite che ci sono, senza crearne di nuove
+                    for r in g:
+                        try:
+                            self.db.patch("pub_post", {"chiave": r["chiave"]}, {k: v for k, v in r.items() if k != "chiave"})
+                        except Exception as e:
+                            self.log(f"(numeri non scritti per {r['chiave']}: {str(e)[:200]})")
             if self.extra["pub_esterne"]:
                 self.db.upsert("pub_esterne", self.extra["pub_esterne"])
             self.db.upsert("pub_sistema", [{"chiave": "publisher", "stato": "ok" if ok else "problemi",

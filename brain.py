@@ -212,6 +212,7 @@ class Brain:
             trovati += 1
             src = (it.get("latestMetrics") or {}).get("metrics") if isinstance(it.get("latestMetrics"), dict) else None
             m = {k: _num(src if isinstance(src, dict) else it, names) for k, names in METRICHE.items()}
+            m = {k: (int(v) if v is not None else None) for k, v in m.items()}  # il portale li vuole interi (bigint): «1240.0» dava 400
             if not any(v is not None for v in m.values()) and not getattr(self, "_logged_m", False):
                 self.log(f"   (numeri vuoti, esempio latestMetrics: {str(it.get('latestMetrics'))[:300]})")
                 self._logged_m = True
