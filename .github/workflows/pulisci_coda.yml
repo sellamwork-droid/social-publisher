@@ -7,6 +7,10 @@ on:
       chat:
         description: "id della chat (es. volwick-t2)"
         required: true
+      tutti:
+        description: "1 = toglie anche l ultimo"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -26,4 +30,5 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           CHAT: ${{ inputs.chat }}
+          TUTTI: ${{ inputs.tutti }}
         run: python pulisci_coda.py
