@@ -23,12 +23,14 @@ ROME = ZoneInfo("Europe/Rome")
 REPOS = {"AXUX": "sellamwork-droid/Axux", "VOLWICK": "sellamwork-droid/volwick-reel-studio"}
 GIORNI = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
 METRICHE = {  # nome nel cruscotto -> possibili nomi nella risposta di Blotato
-    "views": ("views_count", "views", "viewCount", "video_views", "plays"),
-    "likes": ("likes_count", "likes", "likeCount"),
-    "comments": ("comments_count", "comments", "commentCount"),
-    "reach": ("reach_count", "reach"),
-    "shares": ("shares_count", "shares", "shareCount"),
-    "saves": ("saves_count", "saves", "saved", "bookmarks"),
+    # Blotato v2: latestMetrics.metrics con chiavi camelCase e valori stringa ("viewsCount": "1240"); fino al 30/11 si cercavano
+    # solo views_count/likes: i post erano trovati ma i numeri restavano vuoti
+    "views": ("viewsCount", "playsCount", "videoViewsCount", "views_count", "views", "viewCount", "video_views", "plays"),
+    "likes": ("likesCount", "likes_count", "likes", "likeCount"),
+    "comments": ("commentsCount", "comments_count", "comments", "commentCount"),
+    "reach": ("reachCount", "reach_count", "reach"),
+    "shares": ("sharesCount", "shares_count", "shares", "shareCount"),
+    "saves": ("savesCount", "savedCount", "saves_count", "saves", "saved", "bookmarks"),
 }
 
 
@@ -208,7 +210,11 @@ class Brain:
             if not info:
                 continue
             trovati += 1
-            m = {k: _num(it, names) for k, names in METRICHE.items()}
+            src = (it.get("latestMetrics") or {}).get("metrics") if isinstance(it.get("latestMetrics"), dict) else None
+            m = {k: _num(src if isinstance(src, dict) else it, names) for k, names in METRICHE.items()}
+            if not any(v is not None for v in m.values()) and not getattr(self, "_logged_m", False):
+                self.log(f"   (numeri vuoti, esempio latestMetrics: {str(it.get('latestMetrics'))[:300]})")
+                self._logged_m = True
             link = next((v for v in vals if v.startswith("http") and "blotato" not in v), "")
             key = f"{info['brand']}|{info['pkg']}|{info['key']}"
             self.pub.portale.post(key, views=m["views"], likes=m["likes"], commenti=m["comments"], reach=m["reach"],
@@ -223,7 +229,8 @@ class Brain:
                 b = per_brand.setdefault(info["brand"], {})
                 b.setdefault(info["cid"], {})[f"{info['account']} {info['tipo']}"] = {
                     **{k: v for k, v in m.items() if v is not None}, "giorno": info["giorno"]}
-        self.log(f"Numeri: {len(items)} post letti da Blotato, {trovati} del sistema.")
+        self.log(f"Numeri: {len(items)} post letti da Blotato, {trovati} del sistema, "
+                 f"{sum(1 for b in per_brand.values() for c in b.values() for a in c.values() if a.get('views'))} con le views.")
         if self.gh:
             for brand, cont in per_brand.items():
                 repo = REPOS.get(brand)
@@ -235,6 +242,103 @@ class Brain:
                 ok = self.gh.write(repo, "MEMORIA/numeri.json", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                                    "numeri dei post (social-publisher)")
                 self.log(f"   numeri scritti nel cervello {brand}: {'ok' if ok else 'ERRORE'}")
+                try:
+                    self.analisi(brand, repo, data)
+                except Exception as e:
+                    self.log(f"   (analisi dei numeri {brand} non fatta: {str(e)[:200]})")
+
+    # ------------------------------------------------------------ analisi dei numeri (Power, 30/11 17:50)
+    def analisi(self, brand: str, repo: str, data: dict) -> None:
+        """Ogni 6 ore scrive MEMORIA/ANALISI_NUMERI.md nel cervello del brand: cosa va di più, cosa di meno, per linea,
+        argomento e account. Le chat lo leggono prima di scegliere argomento, hook e linea (si produce di più di ciò che va)."""
+        path = "MEMORIA/ANALISI_NUMERI.md"
+        old, _ = self.gh.read(repo, path)
+        if old and "<!-- ts:" in old:
+            try:
+                ts = datetime.fromisoformat(old.split("<!-- ts:", 1)[1].split(" -->", 1)[0])
+                if datetime.now(timezone.utc) - ts < timedelta(hours=6):
+                    return
+            except ValueError:
+                pass
+        cartella = "MEMORIA/contenuti" if brand == "AXUX" else "MEMORIA/video"
+        today = self.pub.now.astimezone(self.tz).date()
+        righe = []
+        for cid, accs in data.get("contenuti", {}).items():
+            tot = {k: 0.0 for k in METRICHE}
+            giorni, per_acc = [], {}
+            for acc, n in accs.items():
+                if not isinstance(n, dict):
+                    continue
+                for k in METRICHE:
+                    if isinstance(n.get(k), (int, float)):
+                        tot[k] += n[k]
+                if n.get("giorno"):
+                    giorni.append(n["giorno"])
+                per_acc[acc.rsplit(" ", 1)[0]] = n.get("views") or 0
+            uscita = min(giorni) if giorni else ""
+            eta = (today - date.fromisoformat(uscita)).days if uscita else 0
+            meta_txt, _ = self.gh.read(repo, f"{cartella}/{cid}.json")
+            try:
+                meta = json.loads(meta_txt or "{}")
+            except ValueError:
+                meta = {}
+            hook = meta.get("hook")
+            hook = (hook.get("clip") or hook.get("nome") or "") if isinstance(hook, dict) else (hook or "")
+            v = tot["views"]
+            inter = tot["likes"] + 2 * tot["comments"] + 3 * tot["shares"] + 2 * tot["saves"]
+            righe.append({"id": cid, "nome": (meta.get("nome") or "")[:70], "linea": meta.get("linea") or meta.get("formato") or "?",
+                          "argomento": meta.get("argomento") or (meta.get("evento") or "")[:40] or "?", "tipo": meta.get("tipo") or "",
+                          "hook": str(hook)[:50], "uscita": uscita, "eta": eta, "views": v, "inter": inter,
+                          "tasso": (inter / v * 100) if v else 0.0, "per_acc": per_acc, **{k: tot[k] for k in METRICHE}})
+        maturi = [r for r in righe if r["eta"] >= 2 and r["views"]]
+        maturi.sort(key=lambda r: r["views"], reverse=True)
+
+        def gruppi(chiave):
+            g: dict[str, list] = {}
+            for r in maturi:
+                g.setdefault(r[chiave] or "?", []).append(r)
+            out = [(k, len(x), sum(y["views"] for y in x) / len(x), sum(y["tasso"] for y in x) / len(x)) for k, x in g.items()]
+            return sorted(out, key=lambda t: t[2], reverse=True)
+
+        def riga(r):
+            acc = ", ".join(f"{a} {int(v)}" for a, v in sorted(r["per_acc"].items(), key=lambda t: -t[1]) if v)
+            return (f"- **{r['id']}** {r['nome']} · {r['linea']} · {r['argomento']} · uscito {r['uscita']}: "
+                    f"**{int(r['views'])} views**, {int(r['likes'])} like, {int(r['comments'])} commenti, {int(r['shares'])} condivisioni, "
+                    f"{int(r['saves'])} salvataggi, interazione {r['tasso']:.1f}%" + (f" ({acc})" if acc else ""))
+
+        L = [f"# {brand} · cosa funziona dai numeri", "",
+             f"Aggiornato {_it(self.pub.now)} (ora Italia) da social-publisher, ogni 6 ore, dai numeri di Blotato "
+             f"(`MEMORIA/numeri.json`). Si contano solo i contenuti usciti da almeno 2 giorni ({len(maturi)} su {len(righe)}).",
+             "", "**Come si usa (Power, 30/11):** prima di scegliere argomento, linea e hook si legge questo file: si fa di più di "
+             "quello che sta in alto, si evita quello che sta in fondo, e circa 1 contenuto su 5 prova una variante nuova "
+             "(argomento, hook o copertina diversi) per scoprire cose nuove. I numeri valgono più delle idee.", ""]
+        if not maturi:
+            L += ["Ancora nessun contenuto con numeri da almeno 2 giorni: si continua a variare.", ""]
+        else:
+            n = max(1, min(5, len(maturi) // 3))
+            L += ["## Vanno di più", *[riga(r) for r in maturi[:n]], "",
+                  "## Vanno di meno", *[riga(r) for r in maturi[-n:][::-1]], ""]
+            for titolo, chiave in (("Per linea / formato", "linea"), ("Per argomento", "argomento")):
+                L += [f"## {titolo} (media views, interazione)"]
+                L += [f"- {k}: {int(v)} views di media su {c} contenuti, interazione {t:.1f}%" for k, c, v, t in gruppi(chiave)]
+                L += [""]
+            acc: dict[str, list] = {}
+            for r in maturi:
+                for a, v in r["per_acc"].items():
+                    acc.setdefault(a, []).append(v)
+            L += ["## Per account (media views)", *[f"- {a}: {int(sum(v) / len(v))} su {len(v)} post"
+                                                    for a, v in sorted(acc.items(), key=lambda t: -sum(t[1]) / len(t[1]))], ""]
+            g = gruppi("linea")
+            if len(g) >= 2 and g[0][2] > 0:
+                L += ["## In breve", f"- La linea che rende di più è **{g[0][0]}** ({int(g[0][2])} views di media), "
+                      f"quella che rende di meno **{g[-1][0]}** ({int(g[-1][2])}).",
+                      f"- Il contenuto migliore finora è **{maturi[0]['id']}** ({maturi[0]['nome']}): partire da lì per i prossimi.", ""]
+        giovani = [r for r in righe if r["eta"] < 2]
+        if giovani:
+            L += [f"Usciti da meno di 2 giorni (ancora presto per giudicare): {', '.join(r['id'] for r in giovani)}.", ""]
+        L += [f"<!-- ts:{datetime.now(timezone.utc).isoformat()} -->", ""]
+        ok = self.gh.write(repo, path, "\n".join(L), f"analisi dei numeri {brand} (social-publisher)")
+        self.log(f"   analisi dei numeri {brand}: {'ok' if ok else 'ERRORE'} ({len(maturi)} contenuti maturi)")
 
     # ------------------------------------------------------------ chi lavora
     def chi_lavora(self) -> None:
