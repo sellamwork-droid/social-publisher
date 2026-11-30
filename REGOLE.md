@@ -156,3 +156,6 @@ Instagram lavora a 30 fps: un 60 fps lo riconverte lui e perde qualità; le guid
 
 ## Instagram USA di Volwick attivo (Power, 26/11 22:36: «attiviamo anche l'IG inglese di Volwick»)
 Dalle uscite del 27/11 @volwick.officiall esce da solo con i contenuti inglesi di Volwick (reel e caroselli), al giorno e all'ora scelti da Power in Uscite (gli stessi di YouTube). @axux.officiall resta a mano.
+
+## Instagram USA di AXUX in automatico (Power, 30 novembre 2026, 17:54)
+Dalle uscite del 30/11 @axux.officiall esce da solo con i contenuti inglesi di AXUX (reel e caroselli), come @volwick.officiall: al giorno e all'ora scelti da Power in Uscite. Ora nessun account resta a mano.

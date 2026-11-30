@@ -47,8 +47,7 @@ brands:
         slots: {reel1: "14:00", carosello: "17:00", reel2: "19:00", reel3: "21:00", storia1: "10:00", storia2: "16:00", storia3: "19:30"}
       ig_us:
         platform: instagram
-        paused: true               # Power, 26/11 16:47: in automatico solo Instagram italiano e YouTube inglese; qui per ora pubblica lui a mano (scarica dal portale)
-        dal: "2026-11-26"          # Power, 25/11 00:15: Instagram USA riparte con l'inglese che approva, dalle uscite del 26 novembre (prima: in pausa dal 23/11)
+        dal: "2026-11-30"          # Power, 30/11 17:54: «colleghiamo anche axux.officiall che funziona come volwick officiall»: inglese in automatico come YouTube, dalle uscite del 30/11 (dal 26/11 al 30/11 lo pubblicava lui a mano)
         blotato_id: "88313"        # @axux.officiall (Instagram USA, AdsPower)
         nome: "@axux.officiall"
         timezone: America/New_York
