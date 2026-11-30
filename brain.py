@@ -286,7 +286,7 @@ class Brain:
             hook = (hook.get("clip") or hook.get("nome") or "") if isinstance(hook, dict) else (hook or "")
             v = tot["views"]
             inter = tot["likes"] + 2 * tot["comments"] + 3 * tot["shares"] + 2 * tot["saves"]
-            righe.append({"id": cid, "nome": (meta.get("nome") or "")[:70], "linea": meta.get("linea") or meta.get("formato") or "?",
+            righe.append({"id": cid, "nome": (meta.get("nome") or "")[:70], "linea": meta.get("linea") or meta.get("formato") or ("reel" if cid[:1] in "AV" else "carosello"),
                           "argomento": meta.get("argomento") or (meta.get("evento") or "")[:40] or "?", "tipo": meta.get("tipo") or "",
                           "hook": str(hook)[:50], "uscita": uscita, "eta": eta, "views": v, "inter": inter,
                           "tasso": (inter / v * 100) if v else 0.0, "per_acc": per_acc, **{k: tot[k] for k in METRICHE}})
