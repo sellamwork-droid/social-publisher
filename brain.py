@@ -156,21 +156,35 @@ class Brain:
         # indice dei post del sistema (ultimi 45 giorni): postSubmissionId -> dati
         today = self.pub.now.astimezone(self.tz).date()
         index = {}
+        senza_cid: dict[str, list[str]] = {}   # consegna del portale -> post senza l'ID del contenuto
         for brand, bcfg in self.pub.cfg["brands"].items():
             for name, (ref, _) in self._packages(brand).items():
                 try:
-                    d = date.fromisoformat(name.rsplit("/", 1)[-1])
+                    # i pacchetti del portale si chiamano EN/REEL/2026-11-23~ab12cd34: prima del 30/11 la data non si leggeva
+                    # e tutti i post del portale restavano fuori dai numeri («59 post letti da Blotato, 0 del sistema»)
+                    d = date.fromisoformat(name.rsplit("/", 1)[-1].split("~", 1)[0])
                 except ValueError:
                     continue
                 if not (today - timedelta(days=45) <= d <= today):
                     continue
                 for key, rec in self.pub.storage.read_state(ref).items():
                     if rec.get("postSubmissionId") and rec.get("stato") in ("programmato", "pubblicato"):
+                        if not rec.get("cid") and str(ref).startswith("portale::"):
+                            senza_cid.setdefault(str(ref).split("::", 1)[1], []).append(rec["postSubmissionId"])
                         acc = bcfg["accounts"].get(key.split(":")[0], {})
                         index[rec["postSubmissionId"]] = {
                             "brand": brand, "giorno": d.isoformat(), "pkg": name, "key": key,
                             "cid": rec.get("cid", ""), "account": acc.get("nome", key.split(":")[0]),
                             "platform": acc.get("platform", ""), "tipo": name.split("/")[1]}
+        # l'ID del contenuto (A0012, V0404) dei post del portale: dalla consegna
+        db = getattr(self.pub.portale, "db", None)
+        if senza_cid and db:
+            ids = list(senza_cid)
+            for i in range(0, len(ids), 50):
+                for r in db.get("pub_consegne", select="id,contenuto_id", id=f"in.({','.join(ids[i:i + 50])})") or []:
+                    for sid in senza_cid.get(r["id"], []):
+                        if sid in index:
+                            index[sid]["cid"] = r.get("contenuto_id") or ""
         links = self.pub.sheet.links()  # url pubblico -> chiave Stato (dalle verifiche)
         by_key = {f"{v['brand']}|{v['pkg']}|{v['key']}": v for v in index.values()}
         items = []
