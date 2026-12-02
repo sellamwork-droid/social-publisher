@@ -14,6 +14,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import subprocess
+import tempfile
+from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -22,6 +25,19 @@ import requests
 ROME = ZoneInfo("Europe/Rome")
 REPOS = {"AXUX": "sellamwork-droid/Axux", "VOLWICK": "sellamwork-droid/volwick-reel-studio"}
 GIORNI = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+# caratteristiche creative salvate nella memoria di ogni reel (campo -> nome leggibile), Power 2/12 01:30
+CARATTERISTICHE = {"hook_tipo": "tipo di hook", "argomento": "argomento", "voce": "voce", "stile_visivo": "stile visivo",
+                   "struttura": "struttura narrativa", "payoff": "payoff", "cta": "CTA", "categoria": "categoria 80/20"}
+
+
+def _fascia(d) -> str:
+    try:
+        d = float(d)
+    except (TypeError, ValueError):
+        return ""
+    return "sotto 20 s" if d < 20 else "20–25 s" if d < 25 else "25–35 s" if d <= 35 else "35–45 s" if d <= 45 else "oltre 45 s"
+
+
 METRICHE = {  # nome nel cruscotto -> possibili nomi nella risposta di Blotato
     # Blotato v2: latestMetrics.metrics con chiavi camelCase e valori stringa ("viewsCount": "1240"); fino al 30/11 si cercavano
     # solo views_count/likes: i post erano trovati ma i numeri restavano vuoti
@@ -279,9 +295,56 @@ class Brain:
                 except Exception as e:
                     self.log(f"   (analisi dei numeri {brand} non fatta: {str(e)[:200]})")
                 try:
+                    self.durate(brand, repo, data)
+                except Exception as e:
+                    self.log(f"   (durate {brand} non lette: {str(e)[:200]})")
+                try:
                     self.baseline(brand, repo, data)
                 except Exception as e:
                     self.log(f"   (baseline {brand} non scritta: {str(e)[:200]})")
+
+    # ------------------------------------------------------------ durata dei reel (Power, 2/12 01:30)
+    def durate(self, brand: str, repo: str, data: dict) -> None:
+        """Scrive durata_s nella memoria di ogni reel pubblicato che non ce l'ha: la legge (ffprobe) dal video della sua
+        consegna nel portale. Vale per quelli già usciti e per tutti i futuri; al massimo 15 per giro."""
+        db = getattr(self.pub.portale, "db", None)
+        if not db:
+            return
+        cartella = "MEMORIA/contenuti" if brand == "AXUX" else "MEMORIA/video"
+        fatti = 0
+        for cid, accs in data.get("contenuti", {}).items():
+            if fatti >= 15 or not any("REEL" in a for a in accs):
+                continue
+            txt, _ = self.gh.read(repo, f"{cartella}/{cid}.json")
+            if not txt:
+                continue
+            try:
+                meta = json.loads(txt)
+            except ValueError:
+                continue
+            if meta.get("durata_s"):
+                continue
+            righe = db.get("pub_consegne", select="files,created_at", contenuto_id=f"eq.{cid}", tipo="eq.REEL",
+                           order="created_at.desc", limit="5") or []
+            video = next((f.get("path") for r in righe for f in (r.get("files") or [])
+                          if f.get("tipo") == "video" or str(f.get("nome", "")).endswith(".mp4")), None)
+            if not video:
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "v.mp4"
+                db.download(video, dest)
+                out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(dest)],
+                                     capture_output=True, text=True, timeout=60).stdout.strip()
+            try:
+                dur = round(float(out), 1)
+            except ValueError:
+                continue
+            meta["durata_s"] = dur
+            if self.gh.write(repo, f"{cartella}/{cid}.json", json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
+                             f"{cid} · durata {dur} s (social-publisher)"):
+                fatti += 1
+        if fatti:
+            self.log(f"   durata scritta per {fatti} reel di {brand}")
 
     # ------------------------------------------------------------ baseline e misure (Power, 2/12 01:20)
     def baseline(self, brand: str, repo: str, data: dict) -> None:
@@ -345,6 +408,26 @@ class Brain:
                      f(med([(al(n, "followsCount") / base(n) * 1000) if al(n, "followsCount") is not None and base(n) else None for _, n in ns]), dec=1),
                      f(med([al(n, "profileVisitsCount") for _, n in ns]), dec=1),
                      *[f(med([(n.get(f"g{w}") or {}).get("views") for _, n in ns])) for w in (1, 3, 7)]]) + " |")
+        # obiettivi interni progressivi per i reel da 25–35 s (Power, 2/12 01:30): non benchmark universali né garanzie
+        reel = [(cid, n) for acc, ns in gruppi.items() if "REEL" in acc for cid, n in ns
+                if 25 <= (durate.get(cid) or 0) <= 35 and al(n, "watchTimeMsAvg") is not None]
+        wt_m = med([al(n, "watchTimeMsAvg") / 1000 for _, n in reel])
+        vm_m = med([pct(al(n, "watchTimeMsAvg") / 1000, durate.get(cid)) for cid, n in reel])
+        def livello(x, soglie):
+            if x is None:
+                return "n.d."
+            raggiunti = sum(1 for t in soglie if x >= t)
+            return ["sotto il primo obiettivo", "primo obiettivo raggiunto", "secondo obiettivo raggiunto", "terzo obiettivo raggiunto"][raggiunti]
+        L += ["", "## Obiettivi interni dei reel da 25–35 secondi (Power, 2/12)", "",
+              "Obiettivi progressivi, non benchmark universali né garanzie di viralità. Misurati sui reel Instagram e YouTube con tempo di visione.", "",
+              "| Misura | Obiettivi | Oggi (mediana) | Stato |", "|---|---|---|---|",
+              f"| Tempo medio di visualizzazione | 10 s → 15 s → oltre 20 s | {'n.d.' if wt_m is None else f'{wt_m:.1f} s'} ({len(reel)} reel) | {livello(wt_m, (10, 15, 20))} |",
+              f"| Percentuale media visualizzata | 35% → 50% → oltre 65% | {f(vm_m, True)} | {livello(vm_m, (35, 50, 65))} |",
+              "| Condivisioni e salvataggi rispetto alla copertura | in crescita rispetto alla tabella sopra | vedi tabella | si confronta ogni 6 ore |",
+              "| Follower per contenuto | in crescita | vedi tabella | si confronta ogni 6 ore |",
+              "| Visite al profilo per contenuto | in crescita | vedi tabella | si confronta ogni 6 ore |", "",
+              "Il gancio ferma l'utente, il contenuto lo trattiene, il valore lo convince a seguirci, il prodotto lo converte (Power, 2/12): "
+              "non basta migliorare i primi 3 secondi, il video deve tenere vivo l'interesse fino alla fine.", ""]
         L += ["", "## Le misure chieste da Power e cosa dà davvero Blotato (verificato il 2/12 sui dati arrivati)", "",
               "| Misura | Instagram | YouTube | TikTok |", "|---|---|---|---|",
               "| Retention nei primi 3 secondi | no | no | no |",
@@ -379,7 +462,7 @@ class Brain:
         righe = []
         for cid, accs in data.get("contenuti", {}).items():
             tot = {k: 0.0 for k in METRICHE}
-            giorni, per_acc = [], {}
+            giorni, per_acc, wts = [], {}, []
             for acc, n in accs.items():
                 if not isinstance(n, dict):
                     continue
@@ -389,6 +472,9 @@ class Brain:
                 if n.get("giorno"):
                     giorni.append(n["giorno"])
                 per_acc[acc.rsplit(" ", 1)[0]] = n.get("views") or 0
+                w = (n.get("altre") or {}).get("watchTimeMsAvg")
+                if w:
+                    wts.append(float(w) / 1000)
             uscita = min(giorni) if giorni else ""
             eta = (today - date.fromisoformat(uscita)).days if uscita else 0
             meta_txt, _ = self.gh.read(repo, f"{cartella}/{cid}.json")
@@ -403,7 +489,10 @@ class Brain:
             righe.append({"id": cid, "nome": (meta.get("nome") or "")[:70], "linea": meta.get("linea") or meta.get("formato") or ("reel" if cid[:1] in "AV" else "carosello"),
                           "argomento": meta.get("argomento") or (meta.get("evento") or "")[:40] or "?", "tipo": meta.get("tipo") or "",
                           "hook": str(hook)[:50], "uscita": uscita, "eta": eta, "views": v, "inter": inter,
-                          "tasso": (inter / v * 100) if v else 0.0, "per_acc": per_acc, **{k: tot[k] for k in METRICHE}})
+                          "tasso": (inter / v * 100) if v else 0.0, "per_acc": per_acc, **{k: tot[k] for k in METRICHE},
+                          # caratteristiche creative (Power, 2/12 01:30): si confrontano con i risultati veri
+                          **{f"c_{k}": str(meta.get(k) or "")[:40] for k in CARATTERISTICHE},
+                          "c_durata": _fascia(meta.get("durata_s")), "wt": (sum(wts) / len(wts)) if wts else None})
         maturi = [r for r in righe if r["eta"] >= 2 and r["views"]]
         maturi.sort(key=lambda r: r["views"], reverse=True)
 
@@ -436,6 +525,15 @@ class Brain:
                 L += [f"## {titolo} (media views, interazione)"]
                 L += [f"- {k}: {int(v)} views di media su {c} contenuti, interazione {t:.1f}%" for k, c, v, t in gruppi(chiave)]
                 L += [""]
+            for k in (*[c for c in CARATTERISTICHE if c != "argomento"], "durata"):
+                g = [t for t in gruppi(f"c_{k}") if t[0] and t[0] != "?"]
+                if g:
+                    L += [f"## Per {CARATTERISTICHE.get(k, 'durata')} (media views, interazione)"]
+                    def wt_di(a, k=k):
+                        xs = [r["wt"] for r in maturi if r[f"c_{k}"] == a and r["wt"]]
+                        return f", tempo medio di visione {sum(xs) / len(xs):.1f} s" if xs else ""
+                    L += [f"- {a}: {int(v)} views di media su {c} contenuti, interazione {t:.1f}%{wt_di(a)}" for a, c, v, t in g]
+                    L += [""]
             acc: dict[str, list] = {}
             for r in maturi:
                 for a, v in r["per_acc"].items():
