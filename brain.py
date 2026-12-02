@@ -213,6 +213,20 @@ class Brain:
             src = (it.get("latestMetrics") or {}).get("metrics") if isinstance(it.get("latestMetrics"), dict) else None
             m = {k: _num(src if isinstance(src, dict) else it, names) for k, names in METRICHE.items()}
             m = {k: (int(v) if v is not None else None) for k, v in m.items()}  # il portale li vuole interi (bigint): «1240.0» dava 400
+            # tutte le altre metriche che Blotato dà (tempo di visione, follower, visite…): si tengono per scoprire cosa c'è davvero
+            usati = {n for names in METRICHE.values() for n in names}
+            altre = {}
+            if isinstance(src, dict):
+                for k2, v2 in src.items():
+                    if k2 in usati:
+                        continue
+                    try:
+                        altre[k2] = float(v2)
+                    except (TypeError, ValueError):
+                        pass
+                chiavi = getattr(self, "_chiavi_metriche", {})
+                chiavi.setdefault(info.get("platform") or "?", set()).update(src.keys())
+                self._chiavi_metriche = chiavi
             if not any(v is not None for v in m.values()) and not getattr(self, "_logged_m", False):
                 self.log(f"   (numeri vuoti, esempio latestMetrics: {str(it.get('latestMetrics'))[:300]})")
                 self._logged_m = True
@@ -229,7 +243,10 @@ class Brain:
             if info["cid"]:
                 b = per_brand.setdefault(info["brand"], {})
                 b.setdefault(info["cid"], {})[f"{info['account']} {info['tipo']}"] = {
-                    **{k: v for k, v in m.items() if v is not None}, "giorno": info["giorno"]}
+                    **{k: v for k, v in m.items() if v is not None}, "giorno": info["giorno"],
+                    "piattaforma": info.get("platform") or "", **({"altre": altre} if altre else {})}
+        for pl, ks in (getattr(self, "_chiavi_metriche", {}) or {}).items():
+            self.log(f"   metriche disponibili da Blotato per {pl}: {', '.join(sorted(ks))}")
         self.log(f"Numeri: {len(items)} post letti da Blotato, {trovati} del sistema, "
                  f"{sum(1 for b in per_brand.values() for c in b.values() for a in c.values() if a.get('views'))} con le views.")
         if self.gh:
@@ -238,7 +255,21 @@ class Brain:
                 old, _ = self.gh.read(repo, "MEMORIA/numeri.json")
                 data = json.loads(old) if old else {"contenuti": {}}
                 for cid, acc in cont.items():
-                    data["contenuti"].setdefault(cid, {}).update(acc)
+                    dest = data["contenuti"].setdefault(cid, {})
+                    for nome_acc, nuovo in acc.items():
+                        vecchio = dest.get(nome_acc) or {}
+                        # finestre confrontabili (Power, 2/12): fotografia dei numeri a 1, 3 e 7 giorni dall'uscita,
+                        # presa solo nel giorno giusto (un post vecchio non riceve una finestra falsata)
+                        try:
+                            eta = (today - date.fromisoformat(nuovo.get("giorno", ""))).days
+                        except ValueError:
+                            eta = -1
+                        for w in (1, 3, 7):
+                            if f"g{w}" in vecchio:
+                                nuovo[f"g{w}"] = vecchio[f"g{w}"]
+                            elif w <= eta <= w + 1:
+                                nuovo[f"g{w}"] = {k: nuovo[k] for k in METRICHE if nuovo.get(k) is not None}
+                        dest[nome_acc] = nuovo
                 data["aggiornato"] = _it(self.pub.now)
                 ok = self.gh.write(repo, "MEMORIA/numeri.json", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                                    "numeri dei post (social-publisher)")
@@ -247,6 +278,56 @@ class Brain:
                     self.analisi(brand, repo, data)
                 except Exception as e:
                     self.log(f"   (analisi dei numeri {brand} non fatta: {str(e)[:200]})")
+
+    # ------------------------------------------------------------ baseline e misure (Power, 2/12 01:20)
+    def baseline(self, brand: str, repo: str, data: dict) -> None:
+        """MEMORIA/BASELINE.md: il punto di partenza misurato sui contenuti già pubblicati, per account, così si vede
+        se il Growth Engine 2.0 migliora davvero. Solo metriche che abbiamo; quelle che mancano sono dette chiaramente."""
+        from statistics import median
+        gruppi: dict[str, list] = {}
+        for cid, accs in data.get("contenuti", {}).items():
+            for acc, n in accs.items():
+                if isinstance(n, dict) and n.get("views"):
+                    gruppi.setdefault(acc, []).append(n)
+        def med(xs):
+            xs = [x for x in xs if x is not None]
+            return median(xs) if xs else None
+        def pct(a, b):
+            return (a / b * 100) if a is not None and b else None
+        def f(x, perc=False):
+            return "n.d." if x is None else (f"{x:.2f}%" if perc else f"{int(round(x))}")
+        L = [f"# {brand} · baseline delle misure", "",
+             f"Aggiornata {_it(self.pub.now)} (ora Italia), ogni 6 ore, dai numeri veri dei post (Blotato → `MEMORIA/numeri.json`). "
+             "È il punto di partenza del Growth Engine 2.0 (Power, 2/12): i contenuti nuovi si confrontano con questi valori, "
+             "a parità di account e di finestra (1, 3 o 7 giorni dall'uscita). Il punteggio interno 85/100 non conta qui: decide il pubblico.", "",
+             "Valori mediani per post. Condivisioni e salvataggi sono rispetto alla copertura (reach) dove c'è, altrimenti rispetto alle views.", "",
+             "| Account e tipo | post | views | reach | like/views | commenti/views | condivisioni/copertura | salvataggi/copertura | views a 1 g | a 3 g | a 7 g |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for acc, ns in sorted(gruppi.items(), key=lambda t: -len(t[1])):
+            base = lambda n: n.get("reach") or n.get("views")
+            L.append("| " + " | ".join([acc, str(len(ns)), f(med([n.get("views") for n in ns])), f(med([n.get("reach") for n in ns])),
+                     f(med([pct(n.get("likes"), n.get("views")) for n in ns]), True),
+                     f(med([pct(n.get("comments"), n.get("views")) for n in ns]), True),
+                     f(med([pct(n.get("shares", 0), base(n)) for n in ns]), True),
+                     f(med([pct(n.get("saves", 0), base(n)) for n in ns]), True),
+                     *[f(med([(n.get(f"g{w}") or {}).get("views") for n in ns])) for w in (1, 3, 7)]]) + " |")
+        altre = sorted({k for accs in data.get("contenuti", {}).values() for n in accs.values() if isinstance(n, dict) for k in (n.get("altre") or {})})
+        L += ["", "## Le misure chieste da Power e cosa abbiamo davvero", "",
+              "| Misura | Stato |", "|---|---|",
+              "| Retention nei primi 3 secondi | **non disponibile** da Blotato: si legge solo nelle statistiche native (Instagram, TikTok, YouTube Studio) |",
+              "| Tempo medio di visualizzazione | " + ("disponibile per alcuni post (vedi sotto)" if any("atch" in k or "ime" in k for k in altre) else "**non disponibile** da Blotato: statistiche native o API di Meta / YouTube") + " |",
+              "| Percentuale di completamento | **non disponibile** da Blotato: statistiche native |",
+              "| Condivisioni rispetto alla copertura | disponibile (Instagram ha la reach; TikTok e YouTube solo views) |",
+              "| Salvataggi rispetto alla copertura | disponibile su Instagram |",
+              "| Follower acquisiti per contenuto | " + ("disponibile per alcuni post" if any("ollow" in k for k in altre) else "**non disponibile** da Blotato") + " |",
+              "| Visite al profilo | " + ("disponibile per alcuni post" if any("rofile" in k for k in altre) else "**non disponibile** da Blotato") + " |",
+              "| Visite al sito e prove gratuite | **non disponibile**: serve il link in bio con UTM e i dati del sito (axux.com / volwick.com) |", ""]
+        if altre:
+            L += [f"Altre metriche che Blotato manda e che teniamo in `numeri.json` (campo «altre»): {', '.join(altre)}.", ""]
+        L += ["Le misure non disponibili non si stimano e non si inventano. Per averle servono le statistiche native "
+              "(collegamento API di Meta, TikTok o YouTube, o inserimento settimanale dai pannelli): è una scelta di Power.", ""]
+        ok = self.gh.write(repo, "MEMORIA/BASELINE.md", "\n".join(L), f"baseline delle misure {brand} (social-publisher)")
+        self.log(f"   baseline {brand}: {'ok' if ok else 'ERRORE'} ({sum(len(v) for v in gruppi.values())} post)")
 
     # ------------------------------------------------------------ analisi dei numeri (Power, 30/11 17:50)
     def analisi(self, brand: str, repo: str, data: dict) -> None:
@@ -339,6 +420,10 @@ class Brain:
             L += [f"Usciti da meno di 2 giorni (ancora presto per giudicare): {', '.join(r['id'] for r in giovani)}.", ""]
         L += [f"<!-- ts:{datetime.now(timezone.utc).isoformat()} -->", ""]
         ok = self.gh.write(repo, path, "\n".join(L), f"analisi dei numeri {brand} (social-publisher)")
+        try:
+            self.baseline(brand, repo, data)
+        except Exception as e:
+            self.log(f"   (baseline {brand} non scritta: {str(e)[:200]})")
         self.log(f"   analisi dei numeri {brand}: {'ok' if ok else 'ERRORE'} ({len(maturi)} contenuti maturi)")
 
     # ------------------------------------------------------------ chi lavora
