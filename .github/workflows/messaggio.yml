@@ -10,6 +10,10 @@ on:
       testo:
         description: "Il messaggio"
         required: true
+      in_coda:
+        description: "Aggiungi il testo ai messaggi di Power ancora in coda (invece di un messaggio nuovo)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,4 +34,5 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           CHAT: ${{ inputs.chat }}
           TESTO: ${{ inputs.testo }}
+          IN_CODA: ${{ inputs.in_coda }}
         run: python messaggio.py
